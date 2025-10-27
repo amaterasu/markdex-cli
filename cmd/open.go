@@ -75,7 +75,3 @@ var openHashCmd = &cobra.Command{
 		return util.OpenBrowser(matches[0].URL)
 	},
 }
-
-func init() {
-	rootCmd.AddCommand(openHashCmd)
-}

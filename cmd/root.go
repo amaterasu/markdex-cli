@@ -4,12 +4,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 )
 
 var (
-	cfgFile string
 	apiBase string
 )
 
@@ -36,7 +34,7 @@ func Execute() {
 func init() {
 	rootCmd.PersistentFlags().StringVar(&apiBase, "api", "", "API base URL (overrides config)")
 	rootCmd.AddCommand(listCmd)
-	//rootCmd.AddCommand(openCmd)
+	rootCmd.AddCommand(openHashCmd)
 	rootCmd.AddCommand(configCmd)
 	rootCmd.AddCommand(pickCmd)
 	rootCmd.AddCommand(addCmd)
@@ -45,5 +43,3 @@ func init() {
 		fmt.Printf("markdex %s (commit %s, built %s)\n", version, commit, date)
 	}})
 }
-
-func infof(format string, a ...any) { color.New(color.FgHiBlack).Printf(format+"\n", a...) }
