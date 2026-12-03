@@ -5,8 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sort"
+	"os/signal"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -15,12 +16,13 @@ import (
 )
 
 var (
-	searchJSON bool
+	searchJSON    bool
+	searchTimeout time.Duration
 )
 
 var searchCmd = &cobra.Command{
 	Use:   "search <natural-language-query>",
-	Short: "AI-powered natural language bookmark search",
+	Short: "AI-powered natural language bookmark search (with keyword fallback)",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		q := strings.Join(args, " ")
@@ -32,23 +34,41 @@ var searchCmd = &cobra.Command{
 		if base == "" {
 			return fmt.Errorf("API base not set (use markdex config set --api <url>)")
 		}
-		items, err := api.SearchAI(base, q)
+		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
+		defer cancel()
+		result, err := api.SearchAI(ctx, base, q, searchTimeout)
 		if err != nil {
 			return err
 		}
-		// sort deterministically by title
-		sort.Slice(items, func(i, j int) bool { return strings.ToLower(items[i].Title) < strings.ToLower(items[j].Title) })
+		// Status goes to stderr, keeping --json stdout machine-readable.
+		switch result.Mode {
+		case "ai":
+			fmt.Fprintln(cmd.ErrOrStderr(), "Search mode: ai")
+		case "keyword":
+			if result.FallbackReason != "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Search mode: keyword (fallback: %q)\n", result.FallbackReason)
+			} else {
+				fmt.Fprintln(cmd.ErrOrStderr(), "Search mode: keyword")
+			}
+		default:
+			fmt.Fprintln(cmd.ErrOrStderr(), "Search mode: unknown (server did not report a recognized mode)")
+		}
+		items := result.Items
 		if searchJSON {
-			enc := json.NewEncoder(os.Stdout)
+			enc := json.NewEncoder(cmd.OutOrStdout())
 			enc.SetIndent("", "  ")
 			return enc.Encode(items)
 		}
 		if len(items) == 0 {
-			fmt.Println("No matching entries found.")
+			fmt.Fprintln(cmd.OutOrStdout(), "No matching entries found.")
 			return nil
 		}
 		for _, b := range items {
-			fmt.Printf("%s  %-40s  %s\n", b.Hash[:7], truncate(b.Title, 40), b.Tags)
+			hash := b.Hash
+			if len(hash) > 7 {
+				hash = hash[:7]
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s  %-40s  %s\n", hash, truncate(b.Title, 40), b.Tags)
 		}
 		return nil
 	},
@@ -56,5 +76,6 @@ var searchCmd = &cobra.Command{
 
 func init() {
 	searchCmd.Flags().BoolVar(&searchJSON, "json", false, "Output JSON")
+	searchCmd.Flags().DurationVar(&searchTimeout, "timeout", 45*time.Second, "HTTP timeout; set above the server's ai_timeout_seconds")
 	rootCmd.AddCommand(searchCmd)
 }

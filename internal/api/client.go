@@ -2,12 +2,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -170,41 +172,64 @@ func FetchBookmarks(base string, q url.Values) ([]Bookmark, error) {
 	return nil, errors.New("unexpected response format")
 }
 
-// SearchAI performs an AI-powered natural language search using /api/ai/search?q=...
-// It returns bookmarks similar in structure to FetchBookmarks.
-func SearchAI(base, query string) ([]Bookmark, error) {
-	// Use PathEscape so spaces become %20 (some backends are picky about '+' for spaces)
-	endpoint := base + "/api/ai/search?q=" + url.PathEscape(query)
-	req, err := http.NewRequest("GET", endpoint, nil)
+// SearchResult retains server ranking and reports whether AI or keyword search ran.
+type SearchResult struct {
+	Items          []Bookmark
+	Mode           string
+	FallbackReason string
+}
+
+// SearchAI uses a separate timeout from ordinary requests because the server may
+// wait for OpenAI before falling back. The context also cancels the HTTP request.
+func SearchAI(ctx context.Context, base, query string, timeout time.Duration) (SearchResult, error) {
+	if timeout <= 0 {
+		return SearchResult{}, errors.New("search timeout must be greater than zero")
+	}
+	endpoint, err := url.Parse(strings.TrimRight(base, "/") + "/api/ai/search")
 	if err != nil {
-		return nil, err
+		return SearchResult{}, err
+	}
+	values := endpoint.Query()
+	values.Set("q", query)
+	endpoint.RawQuery = values.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return SearchResult{}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := httpClient.Do(req)
+	client := *httpClient
+	client.Timeout = timeout
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return SearchResult{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("http %d", resp.StatusCode)
+		return SearchResult{}, fmt.Errorf("http %d", resp.StatusCode)
+	}
+	result := SearchResult{
+		Mode:           resp.Header.Get("X-Markdex-Search-Mode"),
+		FallbackReason: resp.Header.Get("X-Markdex-Search-Fallback"),
 	}
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return SearchResult{}, err
 	}
 	var arr []Bookmark
 	if err := json.Unmarshal(b, &arr); err == nil {
 		if arr == nil {
 			arr = []Bookmark{}
 		}
-		return arr, nil
+		result.Items = arr
+		return result, nil
 	}
 	var ar apiResponse
 	if err := json.Unmarshal(b, &ar); err == nil {
 		if ar.Items == nil {
-			return []Bookmark{}, nil
+			ar.Items = []Bookmark{}
 		}
-		return ar.Items, nil
+		result.Items = ar.Items
+		return result, nil
 	}
-	return nil, errors.New("unexpected response format")
+	return SearchResult{}, errors.New("unexpected response format")
 }

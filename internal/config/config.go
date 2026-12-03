@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -47,16 +48,39 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
-// Save persists the configuration to config.toml using TOML format via Viper.
+// Save updates CLI keys without dropping server or unknown settings in the
+// shared file. Refuse malformed existing config and replace the file atomically.
 func Save(c *Config) error {
 	if err := os.MkdirAll(configDir(), 0o755); err != nil {
 		return err
 	}
 	vp := viper.New()
-	vp.Set("apiBase", c.APIBase)
-	vp.Set("userId", c.UserID)
 	vp.SetConfigFile(configPath())
 	vp.SetConfigType("toml")
-	// WriteConfig will create or truncate the file.
-	return vp.WriteConfig()
+	if err := vp.ReadInConfig(); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read existing config before saving: %w", err)
+	}
+	vp.Set("apiBase", c.APIBase)
+	vp.Set("userId", c.UserID)
+	mode := os.FileMode(0o600)
+	if info, err := os.Stat(configPath()); err == nil {
+		mode = info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	tmp, err := os.CreateTemp(configDir(), ".config-*.toml")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := vp.WriteConfigAs(tmp.Name()); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), configPath())
 }
